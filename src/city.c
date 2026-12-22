@@ -29,8 +29,8 @@ enum { X_WALL, X_ROOF, X_STREET, X_WATER, TEXS };
 typedef struct { float x, y, z, u, v; } vtx;             // the eye's space
 typedef struct { float X, Y, q, u, v; } sv;              // the screen's, u and v over z
 typedef struct {
-    float m[3], c[3], qx, qy, q0, ux, uy, u0, vx, vy, v0;
-    int16_t y0, y1; uint8_t mat, tex, left, bias;
+    float m[3], c[3], qx, qy, q0, ux, uy, u0, vx, vy, v0, qm;    // qm: the nearest corner
+    int16_t x0, x1, y0, y1; uint8_t mat, tex, left, bias;
 } tri_t;
 typedef struct { uint16_t tri, next; } ref_t;
 typedef struct { int16_t x, y; uint8_t r; uint16_t c, next; float q; } dot_t;
@@ -106,7 +106,7 @@ static HOT void setup(core_t* k, const sv* a, const sv* b, const sv* c, int mat,
         float m = (e->X - s->X) / dy; t->m[i] = m; t->c[i] = s->X - m * s->Y;
         if (o->X > m * o->Y + t->c[i]) t->left |= 1 << i;
     }
-    t->y0 = Y0; t->y1 = Y1; t->mat = mat; t->tex = texture; t->bias = bias;
+    t->x0 = X0; t->x1 = X1; t->y0 = Y0; t->y1 = Y1; t->qm = maxf(a->q, maxf(b->q, c->q)); t->mat = mat; t->tex = texture; t->bias = bias;
     int n = k->nt++;
     for (int ty = Y0 / TH; ty <= Y1 / TH; ty++) for (int tx = X0 / TW; tx <= X1 / TW; tx++) {
         if (k->nr >= MAX_REFS) { k->lost++; return; }
@@ -215,8 +215,30 @@ static HOT void setup_core(int core) {
 
 // ---- tiles ----
 #define FIX(a) ((int)(clampf(a, -9999, 9999) * 65536))
-static HOT void fill(const tri_t* t, int32_t* zb, uint16_t* cb, int tx, int ty) {
-    int y0 = t->y0 > ty ? t->y0 : ty, y1 = t->y1 < ty + TH - 1 ? t->y1 : ty + TH - 1;
+// The farthest depth in each block of 8x8 of a tile. The houses come near ones first, so most of what
+// follows is behind them, and goes without a look at its pixels.
+#define BW (TW / 8)
+#define BH (TH / 8)
+typedef struct { int32_t far[BW * BH]; uint8_t old[BW * BH]; } blocks_t;
+static HOT int32_t farthest(const int32_t* z) {
+    int32_t m = z[0];
+    for (int y = 0; y < 8; y++, z += TW) { for (int x = 0; x < 8; x++) if (z[x] < m) m = z[x]; if (!m) break; }
+    return m;
+}
+INLINE bool hidden(const tri_t* t, blocks_t* bl, const int32_t* zb, int tx, int ty, int x0, int x1, int y0, int y1) {
+    float q = t->q0 + t->qx * (t->qx > 0 ? x1 + 1 : x0) + t->qy * (t->qy > 0 ? y1 + 1 : y0);
+    int32_t zt = (int32_t)(clampf(minf(q, t->qm) * 1.0001f, 0, 7) * DEPTH) + 4096;    // room for the rounding
+    for (int j = (y0 - ty) >> 3; j <= (y1 - ty) >> 3; j++) for (int i = (x0 - tx) >> 3; i <= (x1 - tx) >> 3; i++) {
+        int b = j * BW + i; if (bl->far[b] >= zt) continue;
+        if (!bl->old[b]) return false;
+        bl->old[b] = 0; bl->far[b] = farthest(zb + j * 8 * TW + i * 8); if (bl->far[b] < zt) return false;
+    }
+    return true;
+}
+static HOT void fill(const tri_t* t, blocks_t* bl, int32_t* zb, uint16_t* cb, int tx, int ty) {
+    int y0 = t->y0 > ty ? t->y0 : ty, y1 = t->y1 < ty + TH - 1 ? t->y1 : ty + TH - 1, x0 = t->x0 > tx ? t->x0 : tx, x1 = t->x1 < tx + TW - 1 ? t->x1 : tx + TW - 1;
+    if (hidden(t, bl, zb, tx, ty, x0, x1, y0, y1)) return;
+    bool drew = false;
     const uint16_t* pl = pal + t->mat * 1024; const int LU = lu[t->tex], LV = lv[t->tex], bias = t->bias, dzi = (int)(clampf(t->qx, -7, 7) * DEPTH); uint8_t* const* tx_ = tex[t->tex];
     for (int y = y0; y <= y1; y++) {
         float yc = y + .5f, l = tx, r = tx + TW;
@@ -226,28 +248,34 @@ static HOT void fill(const tri_t* t, int32_t* zb, uint16_t* cb, int tx, int ty) 
         if (xs >= xe) continue;
         float fx = xs + .5f, q = t->q0 + t->qy * yc + t->qx * fx, uq = t->u0 + t->uy * yc + t->ux * fx, vq = t->v0 + t->vy * yc + t->vx * fx;
         uint32_t zi = (uint32_t)(int32_t)(clampf(q, 0, 7) * DEPTH); int32_t* z = zb + (y - ty) * TW + (xs - tx); uint16_t* c = cb + (y - ty) * TW + (xs - tx);
-        float w = 1 / maxf(q, 1e-4f), u = uq * w, v = vq * w; int n = xe - xs;
+        float w = 0, u = 0, v = 0; int n = xe - xs; bool have = false;    // have: w, u and v are those of this q
         while (n > 0) {
-            int m = n > 8 ? 8 : n; float mf = m;
-            q += t->qx * mf; uq += t->ux * mf; vq += t->vx * mf; float w2 = 1 / maxf(q, 1e-4f), u2 = uq * w2, v2 = vq * w2;
+            int m = n > 8 ? 8 : n, i = 0; float mf = m, q1 = q, uq1 = uq, vq1 = vq;
+            q += t->qx * mf; uq += t->ux * mf; vq += t->vx * mf;
+            while (i < m && (int32_t)zi <= z[i]) { i++; zi += (uint32_t)dzi; }
+            if (i == m) { z += m; c += m; n -= m; have = false; continue; }    // all of it hidden: no divisions
+            if (!have) { w = 1 / maxf(q1, 1e-4f); u = uq1 * w; v = vq1 * w; }
+            float w2 = 1 / maxf(q, 1e-4f), u2 = uq * w2, v2 = vq * w2;
             uint32_t U = (uint32_t)FIX(u), V = (uint32_t)FIX(v); int dU, dV;
             if (m == 8) { dU = (FIX(u2) - (int)U) >> 3; dV = (FIX(v2) - (int)V) >> 3; } else { float im = 65536 / mf; dU = (int)(clampf(u2 - u, -9999, 9999) * im); dV = (int)(clampf(v2 - v, -9999, 9999) * im); }
             int d = (int)(w * .5f); if (d > 255) d = 255;
             const uint16_t* p = pl + fogt[d] * 64; int mip = mipt[d] + bias; if (mip > 3) mip = 3;
             const uint8_t* tt = tx_[mip]; const int su = 16 + mip, a = LU - mip, mu = (1 << a) - 1, mv = ((1 << (LV - mip)) - 1) << a, sv_ = su - a;
-            for (int i = 0; i < m; i++) { if ((int32_t)zi > z[i]) { z[i] = (int32_t)zi; c[i] = p[tt[(V >> sv_ & mv) | (U >> su & mu)]]; } zi += dzi; U += (uint32_t)dU; V += (uint32_t)dV; }
-            z += m; c += m; n -= m; w = w2; u = u2; v = v2;
+            U += (uint32_t)dU * (uint32_t)i; V += (uint32_t)dV * (uint32_t)i; drew = true;
+            for (; i < m; i++) { if ((int32_t)zi > z[i]) { z[i] = (int32_t)zi; c[i] = p[tt[(V >> sv_ & mv) | (U >> su & mu)]]; } zi += (uint32_t)dzi; U += (uint32_t)dU; V += (uint32_t)dV; }
+            z += m; c += m; n -= m; w = w2; u = u2; v = v2; have = true;
         }
     }
+    if (drew) for (int j = (y0 - ty) >> 3; j <= (y1 - ty) >> 3; j++) for (int i = (x0 - tx) >> 3; i <= (x1 - tx) >> 3; i++) bl->old[j * BW + i] = 1;
 }
 static HOT void tile(core_t* k, int i) {
     int tx = i % TX * TW, ty = i / TX * TH; uint16_t* cb = k->cb; int32_t* zb = k->zb;
-    memset(zb, 0, TW * TH * 4);
+    memset(zb, 0, TW * TH * 4); blocks_t bl; memset(&bl, 0, sizeof bl);
     if (F.sky) {
         int dx = (int)(F.ax[1] / FL * 64 * 65536 * 1.0f), dy = (int)(-F.ay[1] / FL * 64 * 65536 * 1.0f), v = (int)(((W / -2 + tx) * F.ax[1] + (H / 2 - ty) * F.ay[1]) / FL * 64 * 65536 + F.az[1] * 64 * 65536);
         for (int y = 0; y < TH; y++, v += dy) { int w = v; for (int x = 0; x < TW; x++, w += dx) { int e = w >> 16; if (e < 0) e = -e * 3 >> 1; cb[y * TW + x] = F.skyt[e > 63 ? 63 : e]; } }
     } else { uint32_t c = F.skyt[0] * 0x10001u, *p = (uint32_t*)cb; for (int n = 0; n < TW * TH / 2; n++) p[n] = c; }
-    for (int j = 0; j < 2; j++) for (uint16_t r = C[j].head[i]; r != 0xffff; r = C[j].refs[r].next) fill(&C[j].tris[C[j].refs[r].tri], zb, cb, tx, ty);
+    for (int j = 0; j < 2; j++) for (uint16_t r = C[j].head[i]; r != 0xffff; r = C[j].refs[r].next) fill(&C[j].tris[C[j].refs[r].tri], &bl, zb, cb, tx, ty);
     for (int j = 0; j < 2; j++) for (uint16_t n = C[j].dhead[i]; n != 0xffff; n = C[j].dots[n].next) {
         const dot_t* d = &C[j].dots[n]; int R = d->r, r2 = R * R + 1, zz = (int)(minf(d->q, 1) * DEPTH), soft = 256 / r2;
         for (int y = d->y - R; y <= d->y + R; y++) for (int x = d->x - R; x <= d->x + R; x++) {

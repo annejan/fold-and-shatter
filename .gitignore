@@ -5,3 +5,5 @@ badgelink/
 desktop/take
 desktop/cmp*
 *.raw
+.IDF_PATH
+.IDF_TOOLS_PATH
