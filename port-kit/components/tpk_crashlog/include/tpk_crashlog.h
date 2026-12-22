@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// Crash reports without a serial console: the panic handler keeps the
+// registers and the top of the stack in RTC memory, which survives the
+// restart, and the next run writes them to the log on the SD card. Turn the
+// addresses into source lines with:
+//   riscv32-esp-elf-addr2line -pfiaC -e build/tanmatsu/application.elf <addr>...
+#pragma once
+
+#include <stdbool.h>
+#include "sdkconfig.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// True when the reset reason says the previous run ended in a panic or a
+/// watchdog reset. A build without CONFIG_TPK_CRASHLOG checks this first
+/// thing and goes to the launcher, so that a crash at start-up cannot loop.
+bool tpk_crashlog_previous_reset_crashed(void);
+
+#if !CONFIG_TPK_CRASHLOG
+// Without CONFIG_TPK_CRASHLOG there is no record and no stall detector.
+static inline bool tpk_crashlog_pending(void) { return false; }
+static inline void tpk_crashlog_report(void) {}
+static inline void tpk_crashlog_report_stall(void) {}
+static inline void tpk_crashlog_watch(void) {}
+static inline void tpk_crashlog_progress(void) {}
+static inline void tpk_crashlog_pause(bool paused) { (void)paused; }
+static inline void tpk_crashlog_test_wrapper_fault(void) {}
+#else
+/// Call first thing: true when the previous run crashed, or when the stall
+/// detector ended it (CONFIG_TPK_CRASHLOG_STALL_TO_LAUNCHER, default on).
+/// This run should then only report it (tpk_crashlog_report()) and go to the
+/// launcher; if it crashes too, the badge restarts into the launcher.
+bool tpk_crashlog_pending(void);
+
+/// Log the report of the previous crash and of a stall in the previous run,
+/// if there is one, and forget them.
+void tpk_crashlog_report(void);
+
+/// Log the report of a stall in the previous run, if there is one.
+/// tpk_crashlog_report() does this too.
+void tpk_crashlog_report_stall(void);
+
+/// Start the stall detector: when tpk_crashlog_progress() is not called for
+/// CONFIG_TPK_CRASHLOG_STALL_SECONDS, it records where every task waits and
+/// restarts the badge. The next start then goes to the launcher
+/// (tpk_crashlog_pending()). Needs CONFIG_FREERTOS_USE_TRACE_FACILITY.
+void tpk_crashlog_watch(void);
+
+/// Call on progress: from the event pump, which a pause screen also runs, and
+/// on each file read. Not only from the present call.
+void tpk_crashlog_progress(void);
+
+/// Pause the stall detector while the game waits on purpose (joining Wi-Fi,
+/// the exit path).
+void tpk_crashlog_pause(bool paused);
+
+/// For a test: the next panic faults once more inside the wrapper, after the
+/// registers and the task's name are in the record. The next start must
+/// still report the crash and go to the launcher.
+void tpk_crashlog_test_wrapper_fault(void);
+#endif
+
+#ifdef __cplusplus
+}
+#endif

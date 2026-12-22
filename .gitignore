@@ -1,0 +1,7 @@
+build/
+managed_components/
+sdkconfig_*
+badgelink/
+desktop/take
+desktop/cmp*
+*.raw

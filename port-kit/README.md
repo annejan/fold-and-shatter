@@ -1,0 +1,237 @@
+# tanmatsu-port-kit
+
+The platform pieces that every Tanmatsu game or emulator port copied by
+hand, as ESP-IDF components. A port pins this repository and uses the
+components. It does not copy the files.
+
+Each piece here is the best published copy, as the `port-game` skill
+([`references/scaffold.md`](https://github.com/annejan/tanmatsu-skills/blob/master/skills/port-game/references/scaffold.md),
+"Best copy of each shared piece") names it. The
+fixes that other ports made later are added. Before this kit, seven ports
+held seven copies of each piece, each copy in a different state.
+
+The skills that explain why each piece is the way it is are in
+[annejan/tanmatsu-skills](https://github.com/annejan/tanmatsu-skills): the
+[`tanmatsu`](https://github.com/annejan/tanmatsu-skills/tree/master/skills/tanmatsu)
+skill for the platform (including `scripts/p4port.sh` and
+`scripts/p4console.py`, which `port-kit.mk` points to for the P4's console)
+and the
+[`port-game`](https://github.com/annejan/tanmatsu-skills/tree/master/skills/port-game)
+skill for ports. Where this README names `display.md` or `diagnostics.md`,
+those are files in `port-game/references/`.
+
+## Components and licences
+
+Every component is under a permissive licence: MIT or BSD-2-Clause, with
+one file under Unlicense OR CC0-1.0. A port under any licence can use them
+all, also a port whose engine has no licence or a non-free one.
+
+| Component | What it does | Licence |
+|---|---|---|
+| `tpk_badge_hid` | USB mice, gamepads and keyboards, with presses latched and the pad's buttons named by its numbering | `badge_hid_host.*`: Unlicense OR CC0-1.0. `badge_hid_drivers.*`, build files: MIT |
+| `tpk_display` | Present task: the PPA scales and rotates into the panel's two DPI framebuffers. The flip waits for the refresh signal. An input stride, a mailbox where the newest picture wins, and a size for each picture | MIT |
+| `tpk_audio` | Audio output task that pulls blocks from the game's mixer | BSD-2-Clause |
+| `tpk_sdlog` | Log to the SD card through a ring buffer and a writer task, with an fsync timer | BSD-2-Clause |
+| `tpk_audio_ring` | Ring between a game that makes sound each frame and the codec, with the codec-rate measurement | MIT |
+| `tpk_crashlog` | Two-run crash report that survives a second fault, stall detector with the deep stack scan and a start after it that goes to the launcher, reset-reason check | MIT |
+| `tpk_profiler` | Tick sampling profiler; `tools/profile_report.py` makes the report | MIT |
+| `port-kit.mk` | Make targets: badgelink, install, install-metadata, install-sd, run. Refuses flash, flashmonitor and erase for `DEVICE=tanmatsu`; `make monitor P4PORT=<P4 tty>` reads the console without a reset | CC0-1.0 |
+| `examples/minimal` | An app that uses every component, with tests that run from a trigger file | `main.c` and build files: CC0-1.0 |
+
+`tpk_audio_ring`, `tpk_crashlog`, `tpk_profiler` and
+`tools/profile_report.py` were GPL-3.0-or-later until 2026-12-20, because
+they came from ports of GPL engines (tanmatsu-snes, tanmatsu-scummvm,
+tanmatsu-descent, tanmatsu-redalert). Their author is their only copyright
+holder and put them under MIT here. Checked before the change: one author
+in the history of each file in those ports, and none of their code lines
+is in an engine's source. The copies in those ports stay
+GPL-3.0-or-later, as published. A copy of the kit from before that date
+stays under the licence it had.
+
+Every file has an SPDX header. `REUSE.toml` covers the files that cannot
+have one. The licence texts are in `LICENSES/`. `reuse lint` passes.
+
+## API, one line each
+
+- `tpk_badge_hid`: `badge_hid_init(bsp_queue)` and `badge_hid_deinit()`.
+  `badge_hid_take_state(&state, mouse, gamepad)` copies the latest mouse
+  and pad state and clears the latched presses and releases.
+  `gamepad_report_t.numbering` gives the pad's numbering: standard,
+  PlayStation or DualShock 3.
+- `tpk_display`: `tpk_display_init(w, h)`, `tpk_display_alloc_buffer(w, h)`,
+  `tpk_display_present_async(pic)`,
+  `tpk_display_present_async_sized(pic, w, h, stride)` for a picture of
+  another size, `tpk_display_picture_busy(pic)`,
+  `tpk_display_present_wait[_ms]()`, `tpk_display_set_picture_size()`,
+  `tpk_display_set_picture_stride(stride)`,
+  `tpk_display_set_pixel_aspect(1.2f)` and
+  `tpk_display_get_stats()` (pictures shown, pictures replaced, flips
+  without a signal).
+- `tpk_audio`: `tpk_audio_start(fill_cb)`, `tpk_audio_stop()` and
+  `tpk_audio_set_volume()`. The codec rate is `TPK_AUDIO_SAMPLE_RATE`.
+- `tpk_audio_ring`: `tpk_audio_ring_start()` and
+  `tpk_audio_ring_measure_rate()`, which takes 1.2 s and returns the real
+  rate. Then `tpk_audio_ring_write(samples, frames)` or `_mix(cb, frames)`,
+  which wait above the high mark. `tpk_audio_ring_low()` says when to skip
+  drawing a frame.
+- `tpk_sdlog`: `tpk_sdlog_start(path, old_path)`, `tpk_sdlog_flush()`,
+  `tpk_sdlog_sync()`, `tpk_sdlog_stop()` and `tpk_sdlog_printf()`.
+- `tpk_crashlog`: `tpk_crashlog_pending()` first, then
+  `tpk_crashlog_report()`, `tpk_crashlog_report_stall()`,
+  `tpk_crashlog_watch()`, `tpk_crashlog_progress()`,
+  `tpk_crashlog_pause()` and `tpk_crashlog_previous_reset_crashed()`.
+  `tpk_crashlog_test_wrapper_fault()` is for a test of the record.
+- `tpk_profiler`: `tpk_profiler_start(task, core)`,
+  `tpk_profiler_stop(path)` and `tpk_profiler_io`.
+
+`badge_hid_*` keeps its names, because konsool-HID and the ports share the
+code. Every other name has the `tpk_` prefix, so that no name collides with
+an engine's `display_init` or `audio_start`.
+
+## Where each file comes from
+
+| File | From | Changes |
+|---|---|---|
+| `tpk_badge_hid/src/badge_hid_host.c`, `include/badge_hid_host.h` | tanmatsu-descent `components/badge_hid/` (198c234) | none |
+| `tpk_badge_hid/src/badge_hid_drivers.c`, `include/badge_hid_drivers.h` | tanmatsu-descent (198c234), with konsool-HID `main/badge_hid_drivers.c`/`.h` (4ab163b, 1bb6239) | konsool-HID's three button tables, `gamepad_numbering()` and the triggers from rx/ry on a pad without brake/accelerator. Descent's "parse into a copy" and mouse `valid` stay. |
+| `tpk_display/src/tpk_display.c`, `include/tpk_display.h` | tanmatsu-snes `components/snes/port/display.c`/`.h` (8a0f99a: stride, mailbox, refresh flip; descends from tanmatsu-duke3d 9bae467) | duke3d's pixel aspect (9bae467); the wait with a time limit, as in tanmatsu-supaplex (efae91c); statistics; the size goes through the mailbox with its picture (`tpk_display_present_async_sized()`, after ponycamp-demo-2027 `main/ppa_overlay.c`, 1fe6cdf), and the present task paints a buffer's letterbox when the picture's area changes; Kconfig task |
+| `tpk_display/src/tpk_panel_refresh.c`, `include/tpk_panel_refresh.h` | tanmatsu-snes `components/snes/port/panel_refresh.c`/`.h` (8a0f99a), which is tanmatsu-devilutionx `components/devilutionx/port/panel_refresh.c` (1e1e891) by way of tanmatsu-amiga (869ea44) | renamed. The `--wrap` is in the component's `CMakeLists.txt`. Without the signal, the flip falls back to the fixed 16.8 ms wait. |
+| `tpk_audio/src/tpk_audio.c`, `include/tpk_audio.h` | tanmatsu-duke3d `components/duke3d/port/audio.c`/`.h` (9bae467) | rate, block size and task from Kconfig |
+| `tpk_audio_ring/src/tpk_audio_ring.c`, `include/tpk_audio_ring.h` | tanmatsu-snes `components/snes/port/snes_port.c` (803052a): the sound ring, `consumed_now()`, `measure_codec_rate()` | taken out of the emulator, so the mixer call became a copy or a callback |
+| `tpk_sdlog/src/tpk_sdlog.c`, `include/tpk_sdlog.h` | tanmatsu-duke3d `components/duke3d/port/sdlog.c`/`.h` (fcb608c) | fsync rule of tanmatsu-redalert `sdlog.c` (60c5825): marked unsynced after a write, synced on a warning, on stop, or 2 s after the last sync |
+| `tpk_crashlog/src/tpk_crashlog.c`, `include/tpk_crashlog.h` | tanmatsu-scummvm `components/scummvm/port/crashlog.c`/`.h` (21f50cc: 2048-word stall scan, 64 addresses printed 8 to a line, the stall-line overflow fix). That file is tanmatsu-descent's (3162f4d) with those fixes. | the release-build stubs became `CONFIG_TPK_CRASHLOG`, on in every build. ScummVM's PSRAM plugin range became a Kconfig option. Added a guard for `configUSE_TRACE_FACILITY` and `tpk_crashlog_previous_reset_crashed()`. A second panic while the record is written keeps the part that is there. The start after a stall goes to the launcher (tanmatsu-quake3 `main/main.c`, 6e1d446). |
+| `tpk_profiler/src/tpk_profiler.c`, `include/tpk_profiler.h` | tanmatsu-redalert `components/vanillaconquer/port/profiler.c`/`.h` (1d1ff4c), with the ring of tanmatsu-snes `components/snes/port/profiler.c` (803052a) | renamed |
+| `tools/profile_report.py` | tanmatsu-redalert `tools/profile_report.py` (1d1ff4c) | one path in the docstring |
+| `port-kit.mk` | tanmatsu-snes `Makefile` (8a0f99a) and tanmatsu-c64 `Makefile` (6a1c065), both from Nicolai Electronics' tanmatsu-template | slug length check; refuses serial access for Tanmatsu |
+| `examples/minimal/` | the scaffold of tanmatsu-snes (8a0f99a): `Makefile`, `CMakeLists.txt`, `sdkconfigs/`, `partition_tables/16M.csv` | Tanmatsu only, no Konsool |
+
+All siblings are by Anne Jan Brouwer, except the files that name other
+authors: `badge_hid_host.*` (Espressif Systems, Badge.Team) and
+`badge_hid_drivers.*` (chegewara, Badge.Team). Every file keeps the licence
+it had, but for the three components and the tool that went from
+GPL-3.0-or-later to MIT ("Components and licences").
+
+## Pinning the kit in a port
+
+Add the kit as a submodule and point ESP-IDF at its components:
+
+```
+git submodule add https://github.com/annejan/tanmatsu-port-kit port-kit
+```
+
+```cmake
+# CMakeLists.txt, before project()
+set(EXTRA_COMPONENT_DIRS ${CMAKE_CURRENT_LIST_DIR}/port-kit/components)
+```
+
+```make
+# Makefile: last line. Remove the Makefile's own badgelink, install,
+# install-metadata, install-sd, run, flash, flashmonitor, erase and monitor.
+include port-kit/port-kit.mk
+```
+
+You can also pin each component by commit in `main/idf_component.yml`:
+
+```yaml
+  tpk_display:
+    git: https://github.com/annejan/tanmatsu-port-kit.git
+    path: components/tpk_display
+    version: <commit>
+```
+
+Each component's `idf_component.yml` lists its registry dependencies:
+`badgeteam/badge-bsp`, `usb_host_hid` and `badgeteam/hid-host`.
+
+## Wiring, in the order of `examples/minimal/main/main.c`
+
+1. `tpk_crashlog_pending()` first thing in `app_main()`.
+2. Initialize the BSP with `num_fbs = 2` and RGB565. Mount the card and
+   retry 3 times. Call `tpk_sdlog_start()`. Log the build stamp
+   (`esp_app_get_elf_sha256()`). Call `tpk_crashlog_report()`,
+   `tpk_crashlog_report_stall()` and `tpk_sdlog_flush()`. If the previous
+   run crashed or stalled (`tpk_crashlog_pending()` was true), stop the
+   log and go to the launcher.
+3. `tpk_crashlog_watch()`, and call `tpk_crashlog_progress()` from the
+   event pump. A stall detector that nothing feeds restarts a healthy game
+   after 30 s. The start after that restart reports the stall and goes to
+   the launcher, so a stall in the start-up cannot loop
+   (`TPK_CRASHLOG_STALL_TO_LAUNCHER`).
+4. Start the audio before the first frame. For a game that makes sound each
+   frame, measure the rate and mix at the measured rate.
+5. Exit path: `tpk_crashlog_pause(true)`, stop the audio, call
+   `tpk_display_present_wait_ms(500)`, stop USB (power off only when
+   `badge_hid_deinit()` returns `ESP_OK`), flush and stop the log, then
+   `bsp_device_restart_to_launcher()`.
+
+## Settings
+
+The Kconfig menus are under "Tanmatsu port kit". They hold task names,
+cores, priorities and stacks, the flip timing, the audio rate and block
+size, the ring marks, the stall limits, and these switches:
+
+- `TPK_BADGE_HID_NO_NAVIGATION` (default on)
+- `TPK_DISPLAY_REFRESH_SIGNAL` (default on)
+- `TPK_CRASHLOG` (default on)
+- `TPK_CRASHLOG_STALL_TO_LAUNCHER` (default on)
+
+After an update of the kit, run `make reconfigure` once: a plain build
+keeps the old `sdkconfig`, and a new option then has no value.
+
+The kit needs these in the app's `sdkconfigs/`. The example has all of
+them:
+
+- `CONFIG_LCD_DSI_ISR_IRAM_SAFE=y`, for the refresh callbacks.
+- `CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y` (debug) or
+  `CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y` (release). Not
+  `PANIC_PRINT_HALT`.
+- `CONFIG_FREERTOS_USE_TRACE_FACILITY=y`, for the stall detector. Without
+  it, as in the release fragment, `tpk_crashlog_watch()` only logs a
+  warning.
+- `CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP` not set.
+
+A port whose `linker.lf` moves `.bss` to PSRAM must not move the audio
+buffers there. Check in `application.map` that `.bss.block` (`tpk_audio`)
+and `.bss.ring` (`tpk_audio_ring`) have an internal address (0x4ff…). In the
+example they do.
+
+## What a second fault in the panic handler did
+
+ESP-IDF counts the entries of its panic handler and restarts without a word
+more at the third (`esp_panic_handler_increment_entry_count()`: "Panic
+handler entered multiple times"). The kit's wrapper used to set the record's
+magic last. A fault in the wrapper, such as a read through a stack pointer
+that went wrong, came back to the wrapper, faulted at the same place, and
+the badge restarted with no record. The app then started as after a clean
+exit, and a crash in the start-up looped (tanmatsu-gta build 2).
+
+The wrapper now sets a "recording" magic first and writes the fields in the
+order of their risk: registers, reason, task name, stack. A second panic in
+the same run keeps what is there and goes to ESP-IDF's handler. The next
+start reports the part ("A second fault cut this record short") and goes to
+the launcher. The wrapper does not run from RAM, and need not: ESP-IDF turns
+the flash cache back on before it calls `esp_panic_handler()`
+(`panic_enable_cache()`), and its own handler is in flash too.
+
+Tested on the badge with the example: `fault` in the trigger file.
+
+## Building the example
+
+```
+cd examples/minimal
+echo /path/to/esp-idf-v6.0.2 > .IDF_PATH
+make build                # debug
+make build RELEASE=1      # release
+make install && make run  # on the badge, over badgelink only
+```
+
+Tests with nobody at the badge: put one word in `/sd/tpk-minimal/autorun.txt`
+and start the app. It does the test 2 s after the start and removes the
+file. The log is `/sd/tpk-minimal/log.txt`; the run before it is
+`log.old.txt`.
+
+| Word | Key | What it does | What to find |
+|---|---|---|---|
+| `sizes` | F3 | pictures of 320x240, 160x120 and 320x200, each for 2 s, then the launcher | "AUTORUN done", about 60 frames/s shown, no PPA warning |
+| `crash` | F1 | a store through a null pointer | the next start logs "The previous run crashed" and goes to the launcher |
+| `fault` | | the same, with a second fault while the record is written | also "A second fault cut this record short" |
+| `stall` | F2 | stops feeding the stall detector | after 30 s a restart; that start logs "The previous run stalled" and goes to the launcher |
