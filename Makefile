@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
 # SPDX-License-Identifier: CC0-1.0
 #
-# One Take: the port kit example Makefile (tanmatsu-snes 8a0f99a), for the
+# Fold and Shatter: the port kit example Makefile (tanmatsu-snes 8a0f99a), for the
 # Tanmatsu only, with the badge targets from port-kit.mk.
 
 # Device parameters
@@ -10,8 +10,8 @@ DEVICE ?= tanmatsu
 PORT ?= /dev/ttyACM0
 
 # Application metadata
-APP_SLUG ?= com.annejan.onetake
-APP_TITLE ?= One Take
+APP_SLUG ?= com.annejan.foldandshatter
+APP_TITLE ?= Fold and Shatter
 APP_REVISION ?= 1
 APP_DIR ?= /int/apps/$(APP_SLUG)
 
@@ -96,4 +96,4 @@ include port-kit/port-kit.mk
 .PHONY: install-bin
 install-bin: tpk-check-slug
 	test -d $(BADGELINK_DIR) || $(MAKE) badgelink
-	$(BADGELINK) appfs upload $(APP_SLUG) "$(APP_TITLE)" $(APP_REVISION) $(abspath onetake.bin)
+	$(BADGELINK) appfs upload $(APP_SLUG) "$(APP_TITLE)" $(APP_REVISION) $(abspath foldandshatter.bin)

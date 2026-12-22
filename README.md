@@ -1,9 +1,9 @@
-# One Take: fold and shatter, on the Tanmatsu
+# Fold and Shatter, on the Tanmatsu
 
 A speed test of one part of a demo: 48 seconds, then a screen with the frames per second and the
-milliseconds of each part. The same numbers go to `/sd/onetake/log.txt`.
+milliseconds of each part. The same numbers go to `/sd/foldandshatter/log.txt`.
 
-- `make install-bin`, then `make run`: put the ready-made `onetake.bin` on the badge (BadgeLink).
+- `make install-bin`, then `make run`: put the ready-made `foldandshatter.bin` on the badge (BadgeLink).
 - `make install`, then `make run`: build it first (ESP-IDF v6.0.2).
 - `make -C desktop`: the same drawing code on a PC.
 

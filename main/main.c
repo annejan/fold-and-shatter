@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
 // SPDX-License-Identifier: MIT
 //
-// One Take, fold and shatter: the film plays once, then the screen shows how fast each part ran.
-// The same numbers go to /sd/onetake/log.txt. F1 plays it again; volume keys; Esc leaves.
+// Fold and Shatter: the film plays once, then the screen shows how fast each part ran.
+// The same numbers go to /sd/foldandshatter/log.txt. F1 plays it again; volume keys; Esc leaves.
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -25,8 +25,8 @@
 #include "tpk_display.h"
 #include "tpk_sdlog.h"
 
-static char const TAG[] = "onetake";
-#define DATA_DIR "/sd/onetake"
+static char const TAG[] = "foldandshatter";
+#define DATA_DIR "/sd/foldandshatter"
 #define RATE     32000
 extern const uint8_t ima_start[] asm("_binary_take_ima_start");
 extern const uint8_t ima_end[] asm("_binary_take_ima_end");
@@ -85,7 +85,7 @@ static void text(uint16_t* pic, int x, int y, uint16_t c, const char* s) {
 }
 static void results(uint16_t* pic, float secs) {
     char l[64]; memset(pic, 0, W * H * 2); int all = 0;
-    text(pic, 8, 8, 0xffff, "ONE TAKE  FOLD AND SHATTER"); text(pic, 8, 34, 0x867f, "PART     FPS WORST SETUP TILES  STEP  DRAW");
+    text(pic, 8, 8, 0xffff, "FOLD AND SHATTER"); text(pic, 8, 34, 0x867f, "PART     FPS WORST SETUP TILES  STEP  DRAW");
     ESP_LOGI(TAG, "RESULT part fps worst_ms setup_ms tiles_ms step_ms draw_ms triangles");
     for (int i = 0; i < PARTS; i++) {
         if (!part[i].n) continue;
@@ -94,7 +94,7 @@ static void results(uint16_t* pic, float secs) {
         text(pic, 8, 52 + i * 16, 0xffff, l); ESP_LOGI(TAG, "RESULT %s %d", l, part[i].tris / part[i].n);
     }
     snprintf(l, sizeof l, "ALL    %5.1f   THE REST IS MS", all / secs); text(pic, 8, 176, 0xfd20, l); ESP_LOGI(TAG, "RESULT ALL %.1f fps, %d pictures, dropped %d", all / secs, all, stats.dropped);
-    text(pic, 8, 204, 0x867f, "F1: AGAIN   ESC: LAUNCHER"); text(pic, 8, 220, 0x867f, "LOG: SD /ONETAKE/LOG.TXT"); tpk_sdlog_sync();
+    text(pic, 8, 204, 0x867f, "F1: AGAIN   ESC: LAUNCHER"); text(pic, 8, 220, 0x867f, "LOG: SD /FOLDANDSHATTER/LOG.TXT"); tpk_sdlog_sync();
 }
 static void lights(float t) {           // six LEDs on the beat; out in the silence and in the hole
     static uint32_t was = 1; float k = t < T_HIT || (t > T_BREAK + 2 * BAR && t < T_HOLE) ? kick(t) : 0; int v = (int)(k * 60); uint32_t c = (uint32_t)v << 16 | (uint32_t)(v / 4) << 8 | (uint32_t)(v / 3);
@@ -159,7 +159,7 @@ void app_main(void) {
     if ((r = bsp_device_initialize(&cfg)) != ESP_OK) { ESP_LOGE(TAG, "BSP: %s", esp_err_to_name(r)); return; }
     bool card = false; for (int i = 0; i < 3 && !card; i++) { card = bsp_storage_mount(BSP_STORAGE_TYPE_SDCARD, "/sd") == ESP_OK; if (!card) vTaskDelay(pdMS_TO_TICKS(300)); }
     if (card) { mkdir(DATA_DIR, 0777); tpk_sdlog_start(DATA_DIR "/log.txt", DATA_DIR "/log.old.txt"); }
-    char elf[17]; esp_app_get_elf_sha256(elf, sizeof elf); ESP_LOGI(TAG, "One Take %s, ELF %s, card %d", esp_app_get_description()->version, elf, card);
+    char elf[17]; esp_app_get_elf_sha256(elf, sizeof elf); ESP_LOGI(TAG, "Fold and Shatter %s, ELF %s, card %d", esp_app_get_description()->version, elf, card);
     tpk_crashlog_report(); tpk_sdlog_flush();
     if (crashed) { tpk_sdlog_stop(); bsp_device_restart_to_launcher(); return; }
     tpk_crashlog_watch();
