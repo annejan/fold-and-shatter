@@ -82,7 +82,6 @@ INLINE void point(vtx* v, const post_t* p, float y) {
 
 // ---- triangles ----
 INLINE void project(sv* s, const vtx* v) { float q = 1 / v->z; s->X = W / 2 + v->x * FL * q; s->Y = H / 2 - v->y * FL * q; s->q = q; s->u = v->u * q; s->v = v->v * q; }
-INLINE int ceili(float x) { int i = (int)x; return i + (x > (float)i); }
 static HOT void setup(core_t* k, const sv* a, const sv* b, const sv* c, int mat, int texture, int bias) {
     const sv* p[3] = {a, b, c};
     float x0 = minf(a->X, minf(b->X, c->X)), x1 = maxf(a->X, maxf(b->X, c->X)), y0 = minf(a->Y, minf(b->Y, c->Y)), y1 = maxf(a->Y, maxf(b->Y, c->Y));
@@ -214,6 +213,7 @@ static HOT void setup_core(int core) {
 }
 
 // ---- tiles ----
+static const float part8[8] = {0, 65536.0f, 65536.0f / 2, 65536.0f / 3, 65536.0f / 4, 65536.0f / 5, 65536.0f / 6, 65536.0f / 7};
 #define FIX(a) ((int)(clampf(a, -9999, 9999) * 65536))
 // The farthest depth in each block of 8x8 of a tile. The houses come near ones first, so most of what
 // follows is behind them, and goes without a look at its pixels.
@@ -239,31 +239,33 @@ static HOT void fill(const tri_t* t, blocks_t* bl, int32_t* zb, uint16_t* cb, in
     int y0 = t->y0 > ty ? t->y0 : ty, y1 = t->y1 < ty + TH - 1 ? t->y1 : ty + TH - 1, x0 = t->x0 > tx ? t->x0 : tx, x1 = t->x1 < tx + TW - 1 ? t->x1 : tx + TW - 1;
     if (hidden(t, bl, zb, tx, ty, x0, x1, y0, y1)) return;
     bool drew = false;
+    float lm[3] = {0, 0, 0}, lc[3] = {-1e6f, -1e6f, -1e6f}, rm[3] = {0, 0, 0}, rc[3] = {1e6f, 1e6f, 1e6f}; int nl = 0, nr = 0;    // the edges on each side; the others are far away
+    for (int i = 0; i < 3; i++) if (t->left >> i & 1) { lm[nl] = t->m[i]; lc[nl++] = t->c[i]; } else { rm[nr] = t->m[i]; rc[nr++] = t->c[i]; }
+    const float lm0 = lm[0], lc0 = lc[0], lm1 = lm[1], lc1 = lc[1], lm2 = lm[2], lc2 = lc[2], rm0 = rm[0], rc0 = rc[0], rm1 = rm[1], rc1 = rc[1], rm2 = rm[2], rc2 = rc[2];
     const uint16_t* pl = pal + t->mat * 1024; const int LU = lu[t->tex], LV = lv[t->tex], bias = t->bias, dzi = (int)(clampf(t->qx, -7, 7) * DEPTH); uint8_t* const* tx_ = tex[t->tex];
     for (int y = y0; y <= y1; y++) {
-        float yc = y + .5f, l = tx, r = tx + TW;
-        for (int i = 0; i < 3; i++) { float x = t->m[i] * yc + t->c[i]; if (t->left >> i & 1) { if (x > l) l = x; } else if (x < r) r = x; }
+        float yc = y + .5f, l = maxf(maxf(tx, lm2 * yc + lc2), maxf(lm0 * yc + lc0, lm1 * yc + lc1)), r = minf(minf(tx + TW, rm2 * yc + rc2), minf(rm0 * yc + rc0, rm1 * yc + rc1));
         if (l >= r) continue;
         int xs = ceili(l - .5f), xe = ceili(r - .5f); if (xs < tx) xs = tx;
         if (xs >= xe) continue;
         float fx = xs + .5f, q = t->q0 + t->qy * yc + t->qx * fx, uq = t->u0 + t->uy * yc + t->ux * fx, vq = t->v0 + t->vy * yc + t->vx * fx;
         uint32_t zi = (uint32_t)(int32_t)(clampf(q, 0, 7) * DEPTH); int32_t* z = zb + (y - ty) * TW + (xs - tx); uint16_t* c = cb + (y - ty) * TW + (xs - tx);
-        float w = 0, u = 0, v = 0; int n = xe - xs; bool have = false;    // have: w, u and v are those of this q
+        float w = 0, u = 0, v = 0; int n = xe - xs, U0 = 0, V0 = 0; bool have = false;    // have: w, u and v are those of this q
         while (n > 0) {
             int m = n > 8 ? 8 : n, i = 0; float mf = m, q1 = q, uq1 = uq, vq1 = vq;
             q += t->qx * mf; uq += t->ux * mf; vq += t->vx * mf;
             while (i < m && (int32_t)zi <= z[i]) { i++; zi += (uint32_t)dzi; }
             if (i == m) { z += m; c += m; n -= m; have = false; continue; }    // all of it hidden: no divisions
-            if (!have) { w = 1 / maxf(q1, 1e-4f); u = uq1 * w; v = vq1 * w; }
+            if (!have) { w = 1 / maxf(q1, 1e-4f); u = uq1 * w; v = vq1 * w; U0 = FIX(u); V0 = FIX(v); }
             float w2 = 1 / maxf(q, 1e-4f), u2 = uq * w2, v2 = vq * w2;
-            uint32_t U = (uint32_t)FIX(u), V = (uint32_t)FIX(v); int dU, dV;
-            if (m == 8) { dU = (FIX(u2) - (int)U) >> 3; dV = (FIX(v2) - (int)V) >> 3; } else { float im = 65536 / mf; dU = (int)(clampf(u2 - u, -9999, 9999) * im); dV = (int)(clampf(v2 - v, -9999, 9999) * im); }
+            uint32_t U = (uint32_t)U0, V = (uint32_t)V0; int dU, dV; const int U2 = FIX(u2), V2 = FIX(v2);
+            if (m == 8) { dU = (U2 - U0) >> 3; dV = (V2 - V0) >> 3; } else { float im = part8[m]; dU = (int)(clampf(u2 - u, -9999, 9999) * im); dV = (int)(clampf(v2 - v, -9999, 9999) * im); }
             int d = (int)(w * .5f); if (d > 255) d = 255;
             const uint16_t* p = pl + fogt[d] * 64; int mip = mipt[d] + bias; if (mip > 3) mip = 3;
             const uint8_t* tt = tx_[mip]; const int su = 16 + mip, a = LU - mip, mu = (1 << a) - 1, mv = ((1 << (LV - mip)) - 1) << a, sv_ = su - a;
             U += (uint32_t)dU * (uint32_t)i; V += (uint32_t)dV * (uint32_t)i; drew = true;
             for (; i < m; i++) { if ((int32_t)zi > z[i]) { z[i] = (int32_t)zi; c[i] = p[tt[(V >> sv_ & mv) | (U >> su & mu)]]; } zi += (uint32_t)dzi; U += (uint32_t)dU; V += (uint32_t)dV; }
-            z += m; c += m; n -= m; w = w2; u = u2; v = v2; have = true;
+            z += m; c += m; n -= m; w = w2; u = u2; v = v2; U0 = U2; V0 = V2; have = true;
         }
     }
     if (drew) for (int j = (y0 - ty) >> 3; j <= (y1 - ty) >> 3; j++) for (int i = (x0 - tx) >> 3; i <= (x1 - tx) >> 3; i++) bl->old[j * BW + i] = 1;

@@ -49,9 +49,16 @@ void glow_clear(void);
 void glow_tile(uint16_t* px, int stride, int x0, int y0, int w, int h);  // x0, y0, w, h: multiples of 4
 void glow_blur(void);
 
-INLINE float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
+#ifdef __riscv                  // one instruction each; the compiler's own comparisons save and restore the FPU's flags
+INLINE float maxf(float a, float b) { __asm__("fmax.s %0, %1, %2" : "=f"(a) : "f"(a), "f"(b)); return a; }
+INLINE float minf(float a, float b) { __asm__("fmin.s %0, %1, %2" : "=f"(a) : "f"(a), "f"(b)); return a; }
+INLINE int ceili(float x) { int i; __asm__("fcvt.w.s %0, %1, rup" : "=r"(i) : "f"(x)); return i; }
+#else
+INLINE int ceili(float x) { int i = (int)x; return i + (x > (float)i); }
 INLINE float maxf(float a, float b) { return a > b ? a : b; }
 INLINE float minf(float a, float b) { return a < b ? a : b; }
+#endif
+INLINE float clampf(float x, float a, float b) { return minf(maxf(x, a), b); }
 INLINE float smooth(float a, float b, float x) { x = clampf((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
 INLINE float mixf(float a, float b, float t) { return a + (b - a) * t; }
 INLINE uint32_t hash(uint32_t a) { a ^= a >> 16; a *= 0x7feb352d; a ^= a >> 15; a *= 0x846ca68b; a ^= a >> 16; return a; }

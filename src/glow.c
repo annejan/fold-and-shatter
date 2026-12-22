@@ -21,11 +21,8 @@ HOT void glow_tile(uint16_t* px, int stride, int x0, int y0, int w, int h) {
         uint32_t a = l[0], b = l[1], c = l[GW + 1], d = l[GW + 2];
         if (!(a | b | c | d)) continue;
         for (int j = 0; j < 4; j++, p += stride) {  // each value to 36
-            uint32_t m = (a * (4 - j) + c * j) >> 2 & 0x0ff3fcff, n = (b * (4 - j) + d * j) >> 2 & 0x0ff3fcff;
-            for (int i = 0; i < 4; i++) {
-                uint32_t v = m * (4 - i) + n * i;  // 0 to 144 each
-                p[i] = add565(p[i], (v >> 23 & 31) << 11 | (v >> 12 & 63) << 5 | (v >> 3 & 31));
-            }
+            uint32_t m = (a * (4 - j) + c * j) >> 2 & 0x0ff3fcff, n = (b * (4 - j) + d * j) >> 2 & 0x0ff3fcff, v = m * 4, e = n - m;  // v: 0 to 144 each
+            for (int i = 0; i < 4; i++, v += e) p[i] = add565(p[i], (v >> 12 & 0xf800) | (v >> 7 & 0x07e0) | (v >> 3 & 31));
         }
     }
 }
