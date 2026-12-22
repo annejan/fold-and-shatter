@@ -6,6 +6,7 @@ milliseconds of each part. The same numbers go to `/sd/foldandshatter/log.txt`.
 - `make install-bin`, then `make run`: put the ready-made `foldandshatter.bin` on the badge (BadgeLink).
 - `make install`, then `make run`: build it first (ESP-IDF v6.0.2).
 - `make -C desktop`: the same drawing code on a PC.
+- `python3 tools/icon.py`: draw the icons in `metadata/` again (needs Pillow).
 
 F1 plays it again, the volume keys work (it starts at 40), Esc goes to the launcher.
 
