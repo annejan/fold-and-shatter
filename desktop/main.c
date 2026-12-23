@@ -16,7 +16,7 @@ int main(int n, char** a) {
     for (int i = 0; i / fps < to; i++) {
         float t = i / fps; if (t < from && t < T_HIT - .1f) continue;
         int64_t b = plat_us(); take_frame(p[i % 3], t); us += plat_us() - b; k++; if (t < T_HIT) { ts += stats.tris; if (stats.tris > tm) tm = stats.tris; if (stats.refs > rm) rm = stats.refs; }
-        if (t >= from) fwrite(p[i % 3], 2, W * H, f);
+        if (t >= from) { static uint16_t big[W * H]; if (take_w != W) take_enlarge(p[i % 3], take_w, take_h, big); fwrite(take_w != W ? big : p[i % 3], 2, W * H, f); }
     }
     fclose(f); fprintf(stderr, "%d pictures, %.2f ms each here; triangles at most %d, in tiles %d, dropped %d; grains %d\n", k, us / 1e3 / k, tm, rm, stats.dropped, stats.grains); return 0;
 }

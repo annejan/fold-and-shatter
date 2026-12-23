@@ -30,6 +30,8 @@ static float rndf(void) { return unit(rnd()); }
 // A bit for each cell: full (a wall or a grain; and all around the picture), held (a grain). A line of
 // bits goes across gravity, so a step looks at 32 cells at once and only goes to the grains that can move.
 #define BITS (402 * 10)         // the larger of 242 rows of 15 words and 402 columns of 10
+#define RW 13                   // words in a row of the picture
+static uint32_t *rows_, *wins, *wins0;    // a bit for each cell, always in rows: a grain; a window of the outline
 static uint32_t *full, *held, *todo_; static bool upright; static int words;    // upright: a line is a row
 static uint32_t work_[16];      // the grains that moved in each column of words, to share the work
 #define WORDS(up) ((up) ? 15 : 10)
@@ -47,8 +49,9 @@ INLINE uint32_t when(uint32_t i) { return hash(i * 3 + 1) & 0xffffff; }
 static int sooner(const void* a, const void* b) { uint32_t p = when(*(const uint32_t*)a), q = when(*(const uint32_t*)b); return p < q ? -1 : p > q; }
 bool sand_init(void) {
     pic = plat_big(N * 2); grid = plat_big(N * 2); col = plat_big(NG * 2); shard = plat_big(N); rel = plat_big(N); wall = plat_big(N); wall0 = plat_big(N); buf = plat_big(N * 4); bricks = plat_big(N * 4); order = plat_big(N * 4); g = plat_big(NG * sizeof(grain)); g2 = plat_big(NG * sizeof(grain)); col2 = plat_big(NG * 2); going = plat_big(N * 2);
+    rows_ = plat_fast(H * RW * 4); wins = plat_fast(H * RW * 4); wins0 = plat_big(H * RW * 4);
     full = plat_fast(BITS * 4); held = plat_fast(BITS * 4); todo_ = plat_fast(BITS * 4);
-    if (!pic || !grid || !col || !shard || !rel || !wall || !wall0 || !buf || !bricks || !order || !g || !g2 || !col2 || !going || !full || !held || !todo_) return false;
+    if (!pic || !grid || !col || !shard || !rel || !wall || !wall0 || !buf || !bricks || !order || !g || !g2 || !col2 || !going || !full || !held || !todo_ || !rows_ || !wins || !wins0) return false;
     static float px[NS], py[NS]; seed = 0x9e3779b9u;
     for (int i = 0; i < NS; i++) { float r = 5 * powf(62, (i + .5f) / NS), A = i * 2.39996f + .9f * rndf(); px[i] = CX + r * cosf(A); py[i] = CY + r * sinf(A); }
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
@@ -71,7 +74,7 @@ bool sand_init(void) {
         for (int i = x + 3; i < x + w - 3 && i < W; i++) for (int y = H - h; y < H; y++) if (y >= 0) wall0[y * W + i] = i % 5 > 0 && i % 5 < 4 && y % 7 > 1 && y % 7 < 6 && unit(hash3(i / 5, y / 7, 3)) < .42f ? 2 : 1;
         x += w;
     }
-    nbricks = 0; for (int i = 0; i < N; i++) if (wall0[i]) bricks[nbricks++] = i;
+    nbricks = 0; for (int i = 0; i < N; i++) if (wall0[i]) { bricks[nbricks++] = i; if (wall0[i] == 2) wins0[i / W * RW + (i % W >> 5)] |= 1u << (i % W & 31); }
     qsort(bricks, nbricks, 4, sooner);    // the outline goes in this order
     for (int i = 0; i < 512; i++) { uint16_t c = tone565(i / 128.0f, i / 128.0f, i / 128.0f); tone9[0][i] = c & 0xf800; tone9[1][i] = c & 0x07e0; tone9[2][i] = c & 31; }
     for (int i = 0; i < 400; i++) crack[i] = (int)(22 * expf(-sqrtf(i * 256.0f) / 330));
@@ -79,7 +82,7 @@ bool sand_init(void) {
 }
 void sand_start(const uint16_t* last) {
     memcpy(pic, last, N * 2); for (int j = 0; j < N; j++) going[j] = last[order[j] & 0xffffff];    // the colours in the order they go
-    memset(grid, 0xff, N * 2); memcpy(wall, wall0, N); memset(buf, 0, N * 4); make_bits(true);
+    memset(grid, 0xff, N * 2); memcpy(wall, wall0, N); memset(buf, 0, N * 4); make_bits(true); memset(rows_, 0, H * RW * 4); memcpy(wins, wins0, H * RW * 4);
     ng = done = tick = gone = 0; hole_t = 0; seeds[0] = 0x1234567u; seeds[1] = 0x89abcdeu; seeds[2] = 0x5bd1e995u; clean = false; memset(work_, 0, sizeof work_);
 }
 static void moves(float a, bool shine) {   // where each shard's pixels go at `a`: X = W/2 + (xx x + xy y + x0) / (1 - depth)
@@ -101,7 +104,8 @@ INLINE void fall(bool up, int x, int y, uint32_t* sd) {
     int id = grid[c]; grain* p = &g[id]; int vx = p->vx + D.gx, vy = p->vy + D.gy; const int top = 5 * 256;
     vx = vx > top ? top : vx < -top ? -top : vx; vy = vy > top ? top : vy < -top ? -top : vy;
     float fx = vx * (1 / 256.0f), fy = vy * (1 / 256.0f), nx = p->x + fx, ny = p->y + fy; int ax = abs(vx), ay = abs(vy), n = ((ax > ay ? ax : ay) >> 8) + 1, ox = x, oy = y; bool hit = false;
-    float in = n == 1 ? 1 : 1.0f / n, sx = p->x, sy = p->y; fx *= in; fy *= in;
+    static const float part[8] = {1, 1, 1.0f / 2, 1.0f / 3, 1.0f / 4, 1.0f / 5, 1.0f / 6, 1.0f / 7};    // n is 6 at most
+    float in = part[n], sx = p->x, sy = p->y; fx *= in; fy *= in;
     for (int k = 0; k < n; k++) { sx += fx; sy += fy; int qx = fl(sx), qy = fl(sy); if (qx == x && qy == y) continue; if (shut(up, qx, qy)) { hit = true; break; } x = qx; y = qy; }
     if (hit) {
         uint32_t r = *sd; r ^= r << 13; r ^= r >> 17; r ^= r << 5; *sd = r; int f = r & 1; bool ok = false;
@@ -113,7 +117,9 @@ INLINE void fall(bool up, int x, int y, uint32_t* sd) {
         p->x = x + .5f; p->y = y + .5f;
     } else { p->x = nx; p->y = ny; int qx = fl(nx), qy = fl(ny); if (qx != x || qy != y) { p->x = x + .5f; p->y = y + .5f; } }
     p->vx = vx; p->vy = vy;
-    if (x != ox || y != oy) { grid[c] = NONE; grid[y * W + x] = id; uint32_t m; int i = bit_of(up, ox, oy, &m); full[i] &= ~m; held[i] &= ~m; i = bit_of(up, x, y, &m); full[i] |= m; held[i] |= m; }
+    if (x != ox || y != oy) { grid[c] = NONE; grid[y * W + x] = id;
+        __atomic_fetch_and(&rows_[oy * RW + (ox >> 5)], ~(1u << (ox & 31)), __ATOMIC_RELAXED); __atomic_fetch_or(&rows_[y * RW + (x >> 5)], 1u << (x & 31), __ATOMIC_RELAXED);    // the other core can be in this word
+        uint32_t m; int i = bit_of(up, ox, oy, &m); full[i] &= ~m; held[i] &= ~m; i = bit_of(up, x, y, &m); full[i] |= m; held[i] |= m; }
 }
 static void let_go(int k) {    // the pixels whose time has come
     move_t* m; float a = k / 60.0f; static move_t was[NS]; if (first[k] == first[k + 1]) return;
@@ -125,7 +131,7 @@ static void let_go(int k) {    // the pixels whose time has come
         if (X < 0 || X >= W || Y >= H || Y < -200) continue;
         int qx = (int)X, qy = Y < 0 ? 0 : (int)Y; for (int n = 0; n < 40 && qy > 0 && solid(qx, qy); n++) qy--;
         if (solid(qx, qy)) continue;
-        g[ng] = (grain){qx + .5f, qy + .5f, (int)(clampf(X - X2, -4, 4) * 150), (int)(clampf(Y - Y2, -4, 4) * 150), hash(i)}; col[ng] = c; grid[qy * W + qx] = ng++; put(qx, qy);
+        g[ng] = (grain){qx + .5f, qy + .5f, (int)(clampf(X - X2, -4, 4) * 150), (int)(clampf(Y - Y2, -4, 4) * 150), hash(i)}; col[ng] = c; grid[qy * W + qx] = ng++; put(qx, qy); rows_[qy * RW + (qx >> 5)] |= 1u << (qx & 31);
     }
 }
 static HOT void sort(void) {    // neighbours in the picture become neighbours in memory
@@ -179,7 +185,7 @@ static void grains(void) {
 static void step(float t) {
     int want = (int)((minf(t, T_HOLE) - T_BREAK) * 60), todo = want - done; if (todo <= 0) return;
     for (; done < want; done++) if (done < STEPS) let_go(done);
-    if (t > T_TILT - 2 * BEAT && t < T_TILT + 1) { uint32_t lim = (uint32_t)(minf(1, (t - T_TILT + 2 * BEAT) / (2 * BEAT)) * 0x1000000); for (; gone < nbricks && when(bricks[gone]) < lim; gone++) { int i = bricks[gone]; wall[i] = 0; if (grid[i] == NONE) take_out(i % W, i / W); } }
+    if (t > T_TILT - 2 * BEAT && t < T_TILT + 1) { uint32_t lim = (uint32_t)(minf(1, (t - T_TILT + 2 * BEAT) / (2 * BEAT)) * 0x1000000); for (; gone < nbricks && when(bricks[gone]) < lim; gone++) { int i = bricks[gone]; wall[i] = 0; wins[i / W * RW + (i % W >> 5)] &= ~(1u << (i % W & 31)); if (grid[i] == NONE) take_out(i % W, i / W); } }
     float d = 1.5707963f; if (t > T_TILT) d += smooth(0, 1, (t - T_TILT) / (2.7f * BAR)) * 5.6f;
     sincos_fast(d, &gy, &gx); D.gx = (int)(gx * 41); D.gy = (int)(gy * 41);
     D.down[0] = (int)lroundf(gx); D.down[1] = (int)lroundf(gy);
@@ -212,11 +218,18 @@ static HOT void shards(int core) {     // depth and colour in one word, so two c
 static HOT void settle(int core) {     // shards, grains and the outline to the picture; and the buffer is clean again
     (void)core; int k = (int)(32 * (.70f + .24f * kick(T))), win = (int)(256 * smooth(0, .8f * BAR, T - T_BREAK - 2 * BAR)), wk = (int)(win * (.62f + .38f * kick(T))) >> 3; uint16_t wc = (31 * wk >> 5) << 11 | (46 * wk >> 5) << 5 | (12 * wk >> 5);
     for (int q; (q = TAKE()) < H / 4;) {
-        for (int i = q * 4 * W, e = i + 4 * W; i < e; i++) {
+        for (int y = q * 4; y < q * 4 + 4; y++) for (int w = 0; w < RW; w++) {
+            int i = y * W + w * 32; const int e = i + (w == RW - 1 ? W - 32 * (RW - 1) : 32);
+            if (!(rows_[y * RW + w] | (wc ? wins[y * RW + w] : 0))) {    // no grain and no window in these 32
+                if (clean) memset(out_ + i, 0, (size_t)(e - i) * 2); else for (; i < e; i++) { uint32_t c = buf[i]; if (c) buf[i] = 0; out_[i] = c; }
+                continue;
+            }
+            for (; i < e; i++) {
             uint32_t c = 0; if (!clean && buf[i]) { c = buf[i] & 0xffff; buf[i] = 0; }
             if (grid[i] != NONE) { uint32_t p = col[grid[i]]; int r = (p >> 11) * k >> 5, gr = (p >> 5 & 63) * k >> 5, b = (p & 31) * k >> 5; c = add565(c, (r > 31 ? 31 : r) << 11 | (gr > 63 ? 63 : gr) << 5 | (b > 31 ? 31 : b)); }
             else if (wall[i] == 2) c = add565(c, wc);
             out_[i] = c;
+            }
         }
         glow_tile(out_ + q * 4 * W, W, 0, q * 4, W, 4);
     }
@@ -235,7 +248,7 @@ static HOT void swirl(int core) {      // a disc seen from low: the height count
         static const float li[32] = {0,.0035f,.0106f,.0204f,.0326f,.0469f,.0632f,.0814f,.1014f,.1233f,.1469f,.1722f,.1992f,.228f,.2584f,.2906f,.3244f,.3599f,.3971f,.436f,.4766f,.519f,.5631f,.609f,.6567f,.7062f,.7577f,.811f,.8662f,.9235f,.9828f,1.0442f};
         uint32_t cc = col[i]; float cr = li[cc >> 11] * a + hot * .95f, cg = li[cc >> 6 & 31] * a + hot * .52f, cb = li[cc & 31] * a + hot * .22f;
         #define L9(m) ((uint32_t)(int)(cr * (m) + .5f) << 20 | (uint32_t)(int)(cg * (m) + .5f) << 10 | (uint32_t)(int)(cb * (m) + .5f))
-        if (!(dy < 0 && dx * dx + dy * dy < O.R * O.R)) { float m = 128 * O.n * (.30f - .15f * O.p) * side; light(fl(q->x), fl(q->y), L9(m)); }
+        if (dy >= 0 || dx * dx + dy * dy >= O.R * O.R) { float m = 128 * O.n * (.30f - .15f * O.p) * side; light(fl(q->x), fl(q->y), L9(m)); }
         if (r2 < 95 && O.R > 5) {      // the far side, its light bent over the top of the hole and under it
             float u = dx * ir, v = sqrtf(maxf(0, 1 - u * u)), f = O.n * O.p * 128;
             if (dy < 0) { float qq = O.R + 1.5f + maxf(0, r2 - RIN) * .20f, m = f * .15f * side * (1 - smooth(60, 95, r2)); light(fl(W / 2 + u * qq), fl(H / 2 - v * qq), L9(m)); }
@@ -247,7 +260,7 @@ static int fades;
 static HOT void fade(int core) {       // the trails, and the hole; not over the disc's near side
     (void)core; for (int y; (y = TAKE()) < H;) {
         uint32_t* p = buf + y * W;
-        for (int k = 0; k < fades; k++) for (int x = 0; x < W; x++) { uint32_t v = p[x]; if (v) p[x] = v - ((v + 0x00300c03u) >> 2 & 0x07f1fc7fu) + (v >> 4 & 0x01f07c1fu); }
+        for (int x = 0; x < W; x++) { uint32_t v = p[x]; if (!v) continue; for (int k = 0; k < fades; k++) v = v - ((v + 0x00300c03u) >> 2 & 0x07f1fc7fu) + (v >> 4 & 0x01f07c1fu); p[x] = v; }
         float dy = y + .5f - H / 2, w2 = O.R * O.R - dy * dy; if (w2 <= 0) continue;
         int w = (int)sqrtf(w2); for (int x = W / 2 - w; x < W / 2 + w; x++) { float dx = x + .5f - W / 2; if (dy < sqrtf(maxf(0, RIN * RIN - dx * dx)) / FLAT - 1) p[x] = 0; }
     }
@@ -256,8 +269,8 @@ static HOT void show(int core) {
     (void)core; float e = O.e, f = e > 0 ? expf(-(e - .28f) * (e - .28f) * 260) : 0; int dim = e > .30f ? (int)(256 * expf(-(e - .30f) * 9)) : 256;
     for (int q; (q = TAKE()) < H / 4;) {
         for (int y = q * 4; y < q * 4 + 4; y++) {
-            uint32_t* p = buf + y * W; uint16_t* o = out_ + y * W; float dy = y - H / 2, fy = f * expf(-dy * dy / 6) * 2;
-            for (int x = 0; x < W; x++) { uint32_t v = p[x]; int r = v >> 20 & 511, a = v >> 10 & 511, b = v & 511; if (dim < 256) r = r * dim >> 8, a = a * dim >> 8, b = b * dim >> 8;
+            uint32_t* p = buf + y * W; uint16_t* o = out_ + y * W; float dy = y - H / 2, fy = f * expf(-dy * dy / 6) * 2; const bool plain = !(fy > .02f); const uint16_t black = tone9[0][0] | tone9[1][0] | tone9[2][0];
+            for (int x = 0; x < W; x++) { uint32_t v = p[x]; if (!v && plain) { o[x] = black; continue; } int r = v >> 20 & 511, a = v >> 10 & 511, b = v & 511; if (dim < 256) r = r * dim >> 8, a = a * dim >> 8, b = b * dim >> 8;
                 if (fy > .02f) { float dx = x - W / 2, k = fy * expf(-dx * dx / 9000) * 128; r += (int)k; a += (int)(k * .8f); b += (int)(k * .6f); r = r > 511 ? 511 : r; a = a > 511 ? 511 : a; b = b > 511 ? 511 : b; }
                 o[x] = tone9[0][r] | tone9[1][a] | tone9[2][b]; }
         }

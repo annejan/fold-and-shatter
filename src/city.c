@@ -13,12 +13,12 @@
 #define CZ 24.0f
 #define FAR 540.0f
 #define ROWS 24
-#define FL 235.0f
 #define NEAR 0.5f
 #define TW 80
 #define TH 48
 #define TX (W / TW)
 #define TY (H / TH)
+#define TILES 25        // at the full size
 #define MAX_TRIS 4400   // each core; one can end up with most of the rows
 #define MAX_REFS 9000
 #define MAX_DOTS 1200
@@ -36,14 +36,22 @@ typedef struct { uint16_t tri, next; } ref_t;
 typedef struct { int16_t x, y; uint8_t r; uint16_t c, next; float q; } dot_t;
 typedef struct {
     tri_t* tris; ref_t* refs; dot_t* dots; int nt, nr, nd, lost;
-    uint16_t head[TX * TY], tail[TX * TY], dhead[TX * TY];
+    uint16_t head[TILES], tail[TILES], dhead[TILES];
     int32_t* zb; uint16_t* cb;
 } core_t;
 static core_t C[2];
 static uint16_t* pal;                 // [mat][fog 16][64]
 static uint8_t* tex[TEXS][4]; static uint8_t lu[TEXS], lv[TEXS];
-static uint8_t fogt[256], mipt[256];
-static struct { float t, z, fold, closed, water, level, beat, tube, tws, bends, ex, ey, ax[3], ay[3], az[3], fog[3]; int sky; uint16_t skyt[64]; int c0; } F;
+static uint8_t fogt[256], mips_[2][256]; static const uint8_t* mipt = mips_[0];    // the mip for a depth: at the full size, and at the small one
+static struct { float t, z, fold, closed, water, level, beat, tube, tws, bends, ex, ey, ax[3], ay[3], az[3], fog[3]; int sky; uint16_t skyt[64]; int c0, rows; } F;
+// The size of the pictures now, and its focal length: W and H are these from here on
+static int pw = W, ph = H; static float fl_ = 235.0f;
+#undef W
+#undef H
+#define W pw
+#define H ph
+#define FL fl_
+void city_size(int w, int h) { pw = w; ph = h; fl_ = 235.0f * w / 400; mipt = mips_[w != 400]; }
 static uint16_t* out_;
 static volatile int next_;
 #define TAKE() __atomic_fetch_add(&next_, 1, __ATOMIC_RELAXED)
@@ -136,30 +144,39 @@ static HOT void quad(core_t* k, vtx* v, int sees, int mat, int texture, int bias
     }
     for (int i = 2; i < n; i++) setup(k, &s[0], &s[i - 1], &s[i], mat, texture, bias);
 }
-// a wall between two posts, from y0 to y1 (y1 the roof); its floors under `lit` metres are the level meter
-static HOT void wall(core_t* k, const post_t* a, const post_t* b, float y0, float y1, float len, float lit, int sees, int mat, int shift, int bias) {
-    float h = fabsf(y1 - y0), u0 = shift * 8, u1 = u0 + len * (8 / 2.7f), cut = h;
-    vtx t0, t1, b0, b1; point(&t0, a, y1); point(&t1, b, y1); point(&b0, a, y0); point(&b1, b, y0);
+// a wall between two posts, h high: its corners at the ground (g), at the roof (r) and, with floors that are the level
+// meter under them, `cut` under the roof (c)
+static HOT void wall(core_t* k, const vtx* g0, const vtx* g1, const vtx* r0, const vtx* r1, const vtx* c0_, const vtx* c1_, float h, float cut, float len, int sees, int mat, int shift, int bias) {
+    float u0 = shift * 8, u1 = u0 + len * (8 / 2.7f);
+    vtx t0 = *r0, t1 = *r1, b0 = *g0, b1 = *g1;
     if ((t0.z < NEAR && t1.z < NEAR && b0.z < NEAR && b1.z < NEAR)) return;
-    if (lit > 0) cut = maxf(0, FLOOR * (float)(int)((h - lit) / FLOOR + 1));
 #define UV(p, uu, d) ((p).u = (uu), (p).v = (d) * (8 / FLOOR))
     UV(t0, u0, 0); UV(t1, u1, 0); UV(b0, u0, h); UV(b1, u1, h);
-    if (cut < h && !(mat >= M_MIRROR)) {
-        vtx c0, c1; float y = y1 - cut; point(&c0, a, y); point(&c1, b, y); UV(c0, u0, cut); UV(c1, u1, cut);
+    if (c0_) {
+        vtx c0 = *c0_, c1 = *c1_; UV(c0, u0, cut); UV(c1, u1, cut);
         if (cut > 0) { vtx q[4] = {c0, c1, t1, t0}; quad(k, q, sees, mat, X_WALL, bias); }
         vtx q[4] = {b0, b1, c1, c0}; quad(k, q, sees, mat + 1, X_WALL, bias);
     } else { vtx q[4] = {b0, b1, t1, t0}; quad(k, q, sees, mat, X_WALL, bias); }
+}
+INLINE int outside(const vtx* v) {      // the edges of the picture that it is past, with a pixel to spare; 16: behind us
+    const float x = v->x * FL, y = v->y * FL, mx = (W / 2 + 1) * v->z, my = (H / 2 + 1) * v->z;
+    return (x < -mx) | (x > mx) << 1 | (y < -my) << 2 | (y > my) << 3 | (v->z <= NEAR) << 4;
 }
 static void box(core_t* k, const slice_t* s0, const slice_t* s1, float x0, float x1, float y0, float y1, uint32_t seed, int mirror) {
     uint32_t h = hash(seed); int edge = (h >> 5) % 9 < 5 ? 0 : 1 + (h >> 9) % 3, mat = mirror ? M_MIRROR + edge : edge * 4, sgn = mirror ? -1 : 1;
     post_t p[4]; post(&p[0], s0, x0); post(&p[1], s0, x1); post(&p[2], s1, x1); post(&p[3], s1, x0);
     float lit = mirror ? 0 : (y1 - y0) * F.level * (.55f + .75f * unit(hash(seed + 1))), a = y0 * sgn, b = y1 * sgn; if (lit < 1.2f) lit = 0;
-    float d = s1->z - s0->z; int side = mirror ? mat : mat + 2;
-    wall(k, &p[0], &p[1], a, b, x1 - x0, lit, -sgn, mat, h & 15, 0);
-    wall(k, &p[0], &p[3], a, b, d, lit, sgn, side, h >> 12 & 15, 1);
-    wall(k, &p[1], &p[2], a, b, d, lit, -sgn, side, h >> 16 & 15, 1);
+    float d = s1->z - s0->z; int side = mirror ? mat : mat + 2, out = 31;
+    vtx g[4], r[4], c[4]; for (int i = 0; i < 4; i++) { point(&g[i], &p[i], a); point(&r[i], &p[i], b); out &= outside(&g[i]) & outside(&r[i]); }
+    if (out) return;                    // all 8 corners are past the same edge
+    float hi = fabsf(b - a), cut = hi; if (lit > 0) cut = maxf(0, FLOOR * (float)(int)((hi - lit) / FLOOR + 1));
+    const bool two = cut < hi && !mirror; if (two) for (int i = 0; i < 4; i++) point(&c[i], &p[i], b - cut);
+#define C(i) (two ? &c[i] : NULL)
+    wall(k, &g[0], &g[1], &r[0], &r[1], C(0), C(1), hi, cut, x1 - x0, -sgn, mat, h & 15, 0);
+    wall(k, &g[0], &g[3], &r[0], &r[3], C(0), C(3), hi, cut, d, sgn, side, h >> 12 & 15, 1);
+    wall(k, &g[1], &g[2], &r[1], &r[2], C(1), C(2), hi, cut, d, -sgn, side, h >> 16 & 15, 1);
     if (!mirror) {
-        vtx v[4]; for (int i = 0; i < 4; i++) { point(&v[i], &p[i], b); v[i].u = i == 1 || i == 2 ? 32 : 0; v[i].v = i > 1 ? 32 : 0; }
+        vtx v[4]; for (int i = 0; i < 4; i++) { v[i] = r[i]; v[i].u = i == 1 || i == 2 ? 32 : 0; v[i].v = i > 1 ? 32 : 0; }
         quad(k, v, -1, mat, X_ROOF, 0);
     }
 }
@@ -197,7 +214,7 @@ static void row(core_t* k, int c) {
         float end = CZ - (unit(h0 >> 7) > .6f ? 3 : .6f); slice(&s2, z0 + end);
         box(k, &s0, &s2, g0 + m, g1 - m, 0, hh, h0, 0);
         if (hh > 30 && !far) { slice(&s3, z0 + 4); slice(&s4, z0 + end - 4); box(k, &s3, &s4, g0 + m + 3, g1 - m - 3, hh, hh + 7, h0 + 9, 0); }
-        if (j < 2 && z0 < 300 && !(s0.k * R0 > .12f)) box(k, &s0, &s2, g0 + m, g1 - m, 0, hh, h0, 1);
+        if (j < 2 && z0 < 300 && s0.k * R0 <= .12f) box(k, &s0, &s2, g0 + m, g1 - m, 0, hh, h0, 1);
     }
     if (z0 < 300) for (int s = -1; s <= 1; s += 2) {
         for (int j = 0; j < COLS; j++) for (int i = 0; i < 2; i++) {
@@ -209,7 +226,7 @@ static void row(core_t* k, int c) {
 }
 static HOT void setup_core(int core) {
     core_t* k = &C[core]; k->nt = k->nr = k->nd = k->lost = 0; memset(k->head, 0xff, sizeof k->head); memset(k->dhead, 0xff, sizeof k->dhead);
-    for (int i; (i = TAKE()) < ROWS;) row(k, F.c0 + i);
+    for (int i; (i = TAKE()) < F.rows;) row(k, F.c0 + i);
 }
 
 // ---- tiles ----
@@ -264,7 +281,8 @@ static HOT void fill(const tri_t* t, blocks_t* bl, int32_t* zb, uint16_t* cb, in
             const uint16_t* p = pl + fogt[d] * 64; int mip = mipt[d] + bias; if (mip > 3) mip = 3;
             const uint8_t* tt = tx_[mip]; const int su = 16 + mip, a = LU - mip, mu = (1 << a) - 1, mv = ((1 << (LV - mip)) - 1) << a, sv_ = su - a;
             U += (uint32_t)dU * (uint32_t)i; V += (uint32_t)dV * (uint32_t)i; drew = true;
-            for (; i < m; i++) { if ((int32_t)zi > z[i]) { z[i] = (int32_t)zi; c[i] = p[tt[(V >> sv_ & mv) | (U >> su & mu)]]; } zi += (uint32_t)dzi; U += (uint32_t)dU; V += (uint32_t)dV; }
+            int32_t* zp = z + i; int32_t* const ze = z + m; uint16_t* cp = c + i;
+            do { if ((int32_t)zi > *zp) { *zp = (int32_t)zi; *cp = p[tt[(V >> sv_ & mv) | (U >> su & mu)]]; } zp++; cp++; zi += (uint32_t)dzi; U += (uint32_t)dU; V += (uint32_t)dV; } while (zp != ze);
             z += m; c += m; n -= m; w = w2; u = u2; v = v2; U0 = U2; V0 = V2; have = true;
         }
     }
@@ -335,7 +353,7 @@ void city_draw(uint16_t* out, float t) {
     float e = smooth(T_HIT - 2.5f * BAR, T_HIT, t); e *= e;
     F.fog[0] = mixf(.035f, .030f, cl) + 1.1f * e; F.fog[1] = mixf(.060f, .022f, cl) + .74f * e; F.fog[2] = mixf(.120f, .075f, cl) + .46f * e;
     F.sky = cl < .999f; for (int i = 0; i < 64; i++) { float k = expf(-i * (5.0f / 64) * (1 - cl)); F.skyt[i] = tone(F.fog[0] * k, F.fog[1] * k, F.fog[2] * k + .012f); }
-    F.c0 = (int)floorf(F.z / CZ) - 1;
+    F.c0 = (int)floorf(F.z / CZ) - 1; F.rows = ROWS - (int)(6 * cl);    // in the tube the last rows are in the fog
     both(palette_core); both(setup_core); int64_t b = plat_us(); both(tiles_core); glow_blur(); int64_t c = plat_us();
     stats.setup = b - a; stats.tiles = c - b; stats.tris = C[0].nt + C[1].nt; stats.refs = C[0].nr + C[1].nr; stats.dropped += C[0].lost + C[1].lost;
 }
@@ -372,7 +390,7 @@ bool city_init(void) {
         tex[X_WATER][0][y * 32 + x] = (int)(63 * minf(1, q * (.6f + .4f * r) + e));
     }
     mips(X_WALL, 7, 7); mips(X_ROOF, 5, 5); mips(X_STREET, 5, 5); mips(X_WATER, 5, 7);
-    for (int i = 0; i < 256; i++) { float z = i * 2 + 1; fogt[i] = (int)(15 * (1 - expf(-z * z * 1.15e-5f)) + .5f); float m = log2f(maxf(z / FL / .36f, .01f)) + .15f; mipt[i] = m < 0 ? 0 : m > 3 ? 3 : (int)(m + .5f); }
+    for (int i = 0; i < 256; i++) { float z = i * 2 + 1; fogt[i] = (int)(15 * (1 - expf(-z * z * 1.15e-5f)) + .5f); for (int s = 0; s < 2; s++) { float m = log2f(maxf(z / (s ? 235.0f * SW / 400 : 235.0f) / .36f, .01f)) + .15f; mips_[s][i] = m < 0 ? 0 : m > 3 ? 3 : (int)(m + .5f); } }
     for (int i = 0; i < 1025; i++) { float v = i / 512.0f; v = v / (1 + .28f * v) * 1.15f; curve[i] = (int)(255 * powf(clampf(v, 0, 1), .62f) + .5f); }
     pal = plat_fast(MATS * 1024 * 2);
     for (int i = 0; i < 2; i++) { C[i].tris = plat_big(MAX_TRIS * sizeof(tri_t)); C[i].refs = plat_big(MAX_REFS * sizeof(ref_t)); C[i].dots = plat_big(MAX_DOTS * sizeof(dot_t)); C[i].zb = plat_fast(TW * TH * 4); C[i].cb = plat_fast(TW * TH * 2); if (!C[i].tris || !C[i].refs || !C[i].dots || !C[i].zb || !C[i].cb) return false; }

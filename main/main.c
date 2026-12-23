@@ -16,6 +16,7 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -139,14 +140,16 @@ static void film_task(void* arg) {
         ima_s = (ima_t){0, 0}; sub = 0; s0 = s1 = 0; pos = 0; pos_us = esp_timer_get_time(); playing = true; again = false;
         int64_t start = esp_timer_get_time(), beat = start; int made = 0; float t = 0, drawn = -1;
         while ((t = film_time()) < T_END && !again) {
-            keys(q); if (t - drawn < 1 / 62.0f) { vTaskDelay(1); continue; }
-            int64_t b = esp_timer_get_time(); uint16_t* p = free_picture(last); take_frame(p, t); tpk_display_present_async(p); last = p; lights(t);
+            keys(q); const float early = 1 / 62.0f - (t - drawn);    // a tick is 10 ms: sleep while that fits, then wait in short steps
+            if (early > 0) { if (early > .010f) vTaskDelay(1); else esp_rom_delay_us(250); continue; }
+            int64_t b = esp_timer_get_time(); uint16_t* p = free_picture(last); take_frame(p, t); if (take_w == W) tpk_display_present_async(p); else tpk_display_present_async_sized(p, take_w, take_h, take_w);
+            last = p; lights(t);
             int64_t c = esp_timer_get_time(); int i = part_at(t); uint32_t us = c - b; made++;
             part[i].n++; part[i].us += drawn < 0 ? us : (int64_t)((t - drawn) * 1e6f); part[i].setup += stats.setup; part[i].tiles += stats.tiles; part[i].step += stats.step; part[i].draw += stats.draw; part[i].tris += stats.tris; if (us > part[i].worst) part[i].worst = us;
             drawn = t;
             if (c - beat >= 1000000) { ESP_LOGI(TAG, "t %.1f: %.1f fps, setup %.1f tiles %.1f step %.1f draw %.1f ms, %d triangles, %d in tiles, %d grains", t, made * 1e6f / (c - beat), stats.setup / 1e3f, stats.tiles / 1e3f, stats.step / 1e3f, stats.draw / 1e3f, stats.tris, stats.refs, stats.grains); beat = c; made = 0; }
         }
-        float secs = (esp_timer_get_time() - start) / 1e6f; ESP_LOGI(TAG, "%.1f s of film took %.1f s", t, secs);
+        float secs = (esp_timer_get_time() - start) / 1e6f; tpk_display_stats_t shown; tpk_display_get_stats(&shown); ESP_LOGI(TAG, "%.1f s of film took %.1f s; on the panel since the start: %u pictures, %u replaced by a newer one", t, secs, (unsigned)shown.presented, (unsigned)shown.replaced);
         playing = false; lights(T_HOLE + 1);
         if (!again) { uint16_t* p = free_picture(last); results(p, secs); tpk_display_present_async(p); last = p; }
         while (!again) { keys(q); vTaskDelay(pdMS_TO_TICKS(20)); }

@@ -34,11 +34,17 @@ int64_t plat_us(void);
 bool take_init(void);
 void take_start(void);
 void take_frame(uint16_t* out, float t);
+// The tube is the most work, so its pictures are smaller: take_frame() says what it made, with lines take_w apart
+#define SW 320
+#define SH 192
+extern int take_w, take_h;
+void take_enlarge(const uint16_t* in, int w, int h, uint16_t* out);   // to W x H, each pixel from the four around it
 typedef struct { uint32_t setup, tiles, step, draw, glow; int tris, refs, grains, dropped; } stats_t;
 extern stats_t stats;
 // city.c
 bool city_init(void);
 void city_draw(uint16_t* out, float t);
+void city_size(int w, int h);        // W x H or SW x SH
 // sand.c
 bool sand_init(void);
 void sand_start(const uint16_t* last);
@@ -46,6 +52,7 @@ void sand_draw(uint16_t* out, float t);
 // glow.c: what was bright in the last picture, a quarter of the size
 bool glow_init(void);
 void glow_clear(void);
+void glow_size(int w, int h);        // of the pictures from now on; the glow of the last one goes along
 void glow_tile(uint16_t* px, int stride, int x0, int y0, int w, int h);  // x0, y0, w, h: multiples of 4
 void glow_blur(void);
 
